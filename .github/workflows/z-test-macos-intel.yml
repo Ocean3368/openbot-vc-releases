@@ -1,9 +1,0 @@
-name: test-macos-intel
-on:
-  workflow_dispatch:
-jobs:
-  probe:
-    runs-on: macos-26-intel
-    steps:
-      - name: 探测
-        run: sw_vers
