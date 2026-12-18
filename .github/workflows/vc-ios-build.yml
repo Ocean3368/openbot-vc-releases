@@ -10,7 +10,7 @@ on:
         required: false
         default: ""
       force:
-        description: "版本相同也强制重建发布"
+        description: "已有同版本 iOS Release 也强制重建"
         required: false
         type: boolean
         default: false
@@ -49,7 +49,7 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: 解析上游版本并判断是否需要同步
+      - name: 解析上游版本并判断是否需要同步/构建
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,16 +70,27 @@ jobs:
           UP_VER="${TAG#v}"
           OUR_VER=$(node -p "require('./package.json').version")
           MOBILE_VER=$(node -p "require('./apps/mobile/package.json').version")
+          IOS_TAG="ios-${TAG}"
+          if gh release view "$IOS_TAG" -R Ocean3368/openbot-vc-releases >/dev/null 2>&1; then
+            HAS_RELEASE=true
+          else
+            HAS_RELEASE=false
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$UP_VER" >> "$GITHUB_OUTPUT"
           echo "mobile_version=$MOBILE_VER" >> "$GITHUB_OUTPUT"
           echo "our_version=$OUR_VER" >> "$GITHUB_OUTPUT"
-          if [ "$UP_VER" = "$OUR_VER" ] && [ "$INPUT_FORCE" != "true" ]; then
-            echo "need_sync=false" >> "$GITHUB_OUTPUT"
-            echo "当前 fork 已是 $OUR_VER，无需重复构建（需要重发可勾选 force）"
-          else
+          if [ "$UP_VER" != "$OUR_VER" ]; then
             echo "need_sync=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "need_sync=false" >> "$GITHUB_OUTPUT"
           fi
+          if [ "$UP_VER" != "$OUR_VER" ] || [ "$HAS_RELEASE" != "true" ] || [ "$INPUT_FORCE" = "true" ]; then
+            echo "need_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "need_build=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "上游=$TAG 源码=$OUR_VER 移动端=$MOBILE_VER 已有发布=$HAS_RELEASE"
 
       - name: 同步上游源码并重放指挥台补丁
         if: steps.resolve.outputs.need_sync == 'true'
@@ -116,7 +127,7 @@ jobs:
           node apps/mobile/scripts/build-command-center-html.mjs
 
       - name: 安装依赖并生成 iOS 工程
-        if: steps.resolve.outputs.need_sync == 'true'
+        if: steps.resolve.outputs.need_build == 'true'
         run: |
           set -euo pipefail
           bun install --frozen-lockfile --ignore-scripts
@@ -129,7 +140,7 @@ jobs:
           pod install
 
       - name: 构建未签名 iOS App
-        if: steps.resolve.outputs.need_sync == 'true'
+        if: steps.resolve.outputs.need_build == 'true'
         run: |
           set -euo pipefail
           cd apps/mobile/ios
@@ -146,7 +157,7 @@ jobs:
             build
 
       - name: 打包未签名 IPA
-        if: steps.resolve.outputs.need_sync == 'true'
+        if: steps.resolve.outputs.need_build == 'true'
         id: ipa
         run: |
           set -euo pipefail
@@ -177,7 +188,7 @@ jobs:
           fi
 
       - name: 发布未签名 IPA 到 releases 仓库
-        if: steps.resolve.outputs.need_sync == 'true'
+        if: steps.resolve.outputs.need_build == 'true'
         env:
           GH_TOKEN: ${{ secrets.VC_RELEASES_TOKEN }}
           UPSTREAM_TAG: ${{ steps.resolve.outputs.tag }}
