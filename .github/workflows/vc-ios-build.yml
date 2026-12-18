@@ -1,0 +1,212 @@
+name: 上游同步并构建 iOS 未签名 IPA
+
+on:
+  schedule:
+    - cron: "0 2 * * *" # 每天北京时间 10:00 检查官方最新版
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "指定上游 tag（留空自动取最新 Release，如 v0.93.0）"
+        required: false
+        default: ""
+      force:
+        description: "版本相同也强制重建发布"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vc-ios-auto-release
+  cancel-in-progress: false
+
+jobs:
+  sync-build-release:
+    runs-on: macos-15
+    steps:
+      - name: 检出私有 fork 源码仓库
+        uses: actions/checkout@v4
+        with:
+          repository: Ocean3368/openbot-vc
+          ref: main
+          token: ${{ secrets.VC_SOURCE_TOKEN }}
+          fetch-depth: 0
+
+      - name: 配置 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: 配置 Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: 使用最新稳定版 Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: 解析上游版本并判断是否需要同步
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              https://api.github.com/repos/openbot-hub/openbot/releases/latest | jq -r '.tag_name // empty')
+          fi
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "无法获取上游最新版本" >&2
+            exit 1
+          fi
+          UP_VER="${TAG#v}"
+          OUR_VER=$(node -p "require('./package.json').version")
+          MOBILE_VER=$(node -p "require('./apps/mobile/package.json').version")
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$UP_VER" >> "$GITHUB_OUTPUT"
+          echo "mobile_version=$MOBILE_VER" >> "$GITHUB_OUTPUT"
+          echo "our_version=$OUR_VER" >> "$GITHUB_OUTPUT"
+          if [ "$UP_VER" = "$OUR_VER" ] && [ "$INPUT_FORCE" != "true" ]; then
+            echo "need_sync=false" >> "$GITHUB_OUTPUT"
+            echo "当前 fork 已是 $OUR_VER，无需重复构建（需要重发可勾选 force）"
+          else
+            echo "need_sync=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 同步上游源码并重放指挥台补丁
+        if: steps.resolve.outputs.need_sync == 'true'
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.resolve.outputs.tag }}"
+          rm -rf /tmp/upstream-src /tmp/upstream.tar.gz
+          mkdir -p /tmp/upstream-src
+          curl -fsSL --retry 5 --retry-all-errors \
+            -o /tmp/upstream.tar.gz \
+            "https://api.github.com/repos/openbot-hub/openbot/tarball/${TAG}"
+          tar -xzf /tmp/upstream.tar.gz -C /tmp/upstream-src --strip-components=1
+          rsync -a --delete \
+            --exclude='.git' \
+            --exclude='node_modules' \
+            --exclude='/apps/mobile/ios' \
+            --exclude='/apps/mobile/android' \
+            --exclude='/out' \
+            --exclude='/dist' \
+            --exclude='/build' \
+            --exclude='/.openbot*' \
+            --exclude='/PATCHES-指挥台页签.md' \
+            --exclude='/UPSTREAM_SYNC.md' \
+            --exclude='/src/renderer/command-center.html' \
+            --exclude='/src/renderer/src/features/command-center' \
+            --exclude='/apps/mobile/src/features/command-center' \
+            --exclude='/apps/mobile/scripts/build-command-center-html.mjs' \
+            --exclude='/apps/mobile/src/app/(app)/command-center.tsx' \
+            --exclude='/scripts/vc' \
+            --exclude='/.github/workflows/upstream-watch.yml' \
+            --exclude='/.github/workflows/vc-*' \
+            /tmp/upstream-src/ ./
+          node scripts/vc/apply-command-center-patches.mjs
+          node apps/mobile/scripts/build-command-center-html.mjs
+
+      - name: 安装依赖并生成 iOS 工程
+        if: steps.resolve.outputs.need_sync == 'true'
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --ignore-scripts
+          cd apps/mobile
+          bunx expo prebuild --platform ios --no-install
+          cd ios
+          if ! command -v pod >/dev/null 2>&1; then
+            brew install cocoapods
+          fi
+          pod install
+
+      - name: 构建未签名 iOS App
+        if: steps.resolve.outputs.need_sync == 'true'
+        run: |
+          set -euo pipefail
+          cd apps/mobile/ios
+          xcodebuild \
+            -workspace OpenBot.xcworkspace \
+            -scheme OpenBot \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath /tmp/vc-ios-build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: 打包未签名 IPA
+        if: steps.resolve.outputs.need_sync == 'true'
+        id: ipa
+        run: |
+          set -euo pipefail
+          APP=/tmp/vc-ios-build/Build/Products/Release-iphoneos/OpenBot.app
+          MOBILE_VER=$(node -p "require('./apps/mobile/package.json').version")
+          IPA_NAME="OpenBot-${MOBILE_VER}-${{ steps.resolve.outputs.tag }}-unsigned.ipa"
+          rm -rf /tmp/vc-ipa /tmp/vc-ipa-out && mkdir -p /tmp/vc-ipa/Payload /tmp/vc-ipa-out
+          cp -R "$APP" /tmp/vc-ipa/Payload/
+          IPA_PATH="/tmp/vc-ipa-out/$IPA_NAME"
+          (cd /tmp/vc-ipa && zip -qry "$IPA_PATH" Payload)
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+          ls -lh "$IPA_PATH"
+          shasum -a 256 "$IPA_PATH"
+
+      - name: 提交并推送同步后的源码
+        if: steps.resolve.outputs.need_sync == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "没有源码变化"
+          else
+            git commit -m "sync: OpenBot ${{ steps.resolve.outputs.tag }} + 指挥台补丁"
+            git push origin HEAD:main
+          fi
+
+      - name: 发布未签名 IPA 到 releases 仓库
+        if: steps.resolve.outputs.need_sync == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.VC_RELEASES_TOKEN }}
+          UPSTREAM_TAG: ${{ steps.resolve.outputs.tag }}
+          MOBILE_VER: ${{ steps.resolve.outputs.mobile_version }}
+          IPA_NAME: ${{ steps.ipa.outputs.ipa_name }}
+          IPA_PATH: ${{ steps.ipa.outputs.ipa_path }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "缺少仓库 Secret: VC_RELEASES_TOKEN（需要能写 Ocean3368/openbot-vc-releases 的 PAT）" >&2
+            exit 1
+          fi
+          IOS_TAG="ios-${UPSTREAM_TAG}"
+          NOTES=$(cat <<NOTES
+          上游源码：openbot-hub/openbot ${UPSTREAM_TAG}
+          移动端版本：${MOBILE_VER}
+          已重放指挥台补丁（桌面/手机端），此 IPA 未签名。
+
+          手机下载后，请使用你自己的证书签名并安装。
+          工作流运行记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          NOTES
+          )
+          if gh release view "$IOS_TAG" -R Ocean3368/openbot-vc-releases >/dev/null 2>&1; then
+            gh release upload "$IOS_TAG" "$IPA_PATH" -R Ocean3368/openbot-vc-releases --clobber
+            gh release edit "$IOS_TAG" -R Ocean3368/openbot-vc-releases --notes "$NOTES"
+          else
+            gh release create "$IOS_TAG" "$IPA_PATH" \
+              -R Ocean3368/openbot-vc-releases \
+              --prerelease \
+              --title "iOS 未签名 IPA · OpenBot ${UPSTREAM_TAG} · 移动端 ${MOBILE_VER}" \
+              --notes "$NOTES"
+          fi
