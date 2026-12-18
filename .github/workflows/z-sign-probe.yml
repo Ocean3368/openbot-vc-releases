@@ -1,0 +1,34 @@
+name: 签名探测
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26-intel
+    steps:
+      - name: 导入证书并试签
+        env:
+          P12_B64: ${{ secrets.MAC_CSC_P12_BASE64 }}
+          P12_PASS: ${{ secrets.MAC_CSC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "$P12_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          openssl pkcs12 -in "$RUNNER_TEMP/cert.p12" -clcerts -nokeys -passin pass:"$P12_PASS" -out "$RUNNER_TEMP/cert.pem"
+          KC="$RUNNER_TEMP/sign.keychain-db"
+          security create-keychain -p kcpass "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p kcpass "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PASS" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k kcpass "$KC"
+          security list-keychains -d user -s $(security list-keychains -d user | tr -d '"') "$KC"
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.pem"
+          echo "== identities"
+          security find-identity -v -p codesigning
+          printf 'int main(){return 0;}\n' > "$RUNNER_TEMP/h.c"
+          clang "$RUNNER_TEMP/h.c" -o "$RUNNER_TEMP/h"
+          codesign --force --timestamp=none --sign "OpenBot VC Code Signing" --keychain "$KC" "$RUNNER_TEMP/h"
+          echo "== signed"
+          codesign -dv "$RUNNER_TEMP/h" 2>&1 | sed -n 1,8p
+          codesign --verify --strict "$RUNNER_TEMP/h" && echo "VERIFY_OK"
+          echo "sw_vers: $(sw_vers -productVersion)"
