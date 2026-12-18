@@ -91,14 +91,15 @@ jobs:
           bun run verify:remote-desktop-runtime
           bun run prepare:cua-driver
           bun run build
-          bunx electron-builder --mac --publish never \
+          bunx electron-builder --mac --arm64 --publish never \
             --config.mac.identity="OpenBot VC Code Signing" \
             --config.mac.notarize=false \
             --config.publish.owner=Ocean3368 \
             --config.publish.repo=openbot-vc-releases
           echo "== 产物"
           ls -la dist | head -40
-          codesign -dv "dist/mac-arm64/OpenBot.app" 2>&1 | sed -n 1,8p || true
+          lipo -archs "dist/mac-arm64/OpenBot.app/Contents/MacOS/OpenBot" || true
+          codesign -dv "dist/mac-arm64/OpenBot.app" 2>&1 | sed -n 1,10p || true
 
       - name: 打包 Windows
         if: matrix.platform == 'win'
@@ -162,5 +163,5 @@ jobs:
               --notes "OpenBot $VERSION（指挥台版，桌面端自动更新用）"
           fi
           gh release upload "$TAG" artifacts/* --repo Ocean3368/openbot-vc-releases --clobber
-          gh release view "$TAG" --repo Ocean3368/openbot-vc-releases --json tagName,isLatest,assets \
-            -q '.tagName + " latest=" + (.isLatest|tostring), (.assets[] | .name + " " + (.size|tostring))'
+          gh release view "$TAG" --repo Ocean3368/openbot-vc-releases --json tagName,isPrerelease,assets \
+            -q '.tagName + " prerelease=" + (.isPrerelease|tostring), (.assets[] | .name + " " + (.size|tostring))'
