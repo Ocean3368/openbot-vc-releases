@@ -105,6 +105,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Git Bash 的 GNU tar 会把 "D:\..." 当成远程主机，改用 Windows 自带 bsdtar
+          export PATH="/c/Windows/System32:$PATH"
+          tar --version | head -2
           bun run voice:prepare-runtime
           bun scripts/prepare-remote-desktop-runtime.ts win32 x64
           bun run verify:remote-desktop-runtime --windows
