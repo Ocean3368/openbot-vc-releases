@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
+      skip: ${{ steps.check.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,8 +36,24 @@ jobs:
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "版本：$V"
 
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.VC_RELEASES_TOKEN }}
+          FORCE: ${{ inputs.force }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$FORCE" = "true" ]; then echo "skip=false" >> "$GITHUB_OUTPUT"; echo "强制重建"; exit 0; fi
+          NAMES=$(gh release view "v$VERSION" --repo Ocean3368/openbot-vc-releases --json assets -q '.assets[].name' 2>/dev/null || true)
+          if echo "$NAMES" | grep -qx 'latest.yml' && echo "$NAMES" | grep -qx 'latest-mac.yml'; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "v$VERSION 已有完整桌面端资产，跳过"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"; echo "v$VERSION 需要构建"
+          fi
+
   build:
     needs: meta
+    if: ${{ needs.meta.outputs.skip != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -133,7 +150,7 @@ jobs:
 
   release:
     needs: [meta, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.meta.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
