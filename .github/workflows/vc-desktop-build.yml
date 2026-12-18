@@ -117,6 +117,8 @@ jobs:
             <true/>
             <key>com.apple.security.automation.apple-events</key>
             <true/>
+            <key>com.apple.security.cs.disable-library-validation</key>
+            <true/>
             <key>com.apple.security.personal-information.calendars</key>
             <true/>
             <key>com.apple.security.personal-information.location</key>
@@ -125,6 +127,25 @@ jobs:
           </plist>
           PLIST
           plutil -lint "$RUNNER_TEMP/vc-ent/entitlements.mac.plist"
+          cat > "$RUNNER_TEMP/vc-ent/entitlements.mac.inherit.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.cs.allow-jit</key>
+            <true/>
+            <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+            <true/>
+            <key>com.apple.security.cs.inherit</key>
+            <true/>
+            <key>com.apple.security.cs.disable-library-validation</key>
+            <true/>
+            <key>com.apple.security.device.audio-input</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+          plutil -lint "$RUNNER_TEMP/vc-ent/entitlements.mac.inherit.plist"
 
       - name: 打包 macOS
         if: matrix.platform == 'mac'
@@ -138,6 +159,7 @@ jobs:
           bunx electron-builder --mac --arm64 --publish never \
             --config.artifactName='OpenBot-${version}-Mac-zy-${arch}.${ext}' \
             --config.mac.entitlements="$RUNNER_TEMP/vc-ent/entitlements.mac.plist" \
+            --config.mac.entitlementsInherit="$RUNNER_TEMP/vc-ent/entitlements.mac.inherit.plist" \
             --config.mac.identity="OpenBot VC Code Signing" \
             --config.mac.notarize=false \
             --config.publish.owner=Ocean3368 \
