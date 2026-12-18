@@ -14,13 +14,13 @@ jobs:
         run: |
           set -euo pipefail
           echo "$P12_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          openssl pkcs12 -in "$RUNNER_TEMP/cert.p12" -clcerts -nokeys -passin pass:"$P12_PASS" -out "$RUNNER_TEMP/cert.pem"
           KC="$RUNNER_TEMP/sign.keychain-db"
           security create-keychain -p kcpass "$KC"
           security set-keychain-settings -lut 21600 "$KC"
           security unlock-keychain -p kcpass "$KC"
           security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PASS" -T /usr/bin/codesign -T /usr/bin/security
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k kcpass "$KC"
+          security find-certificate -c "OpenBot VC Code Signing" -p "$KC" > "$RUNNER_TEMP/cert.pem"
           security list-keychains -d user -s $(security list-keychains -d user | tr -d '"') "$KC"
           sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.pem"
           echo "== identities"
