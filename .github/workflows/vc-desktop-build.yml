@@ -109,7 +109,7 @@ jobs:
           bun run prepare:cua-driver
           bun run build
           bunx electron-builder --mac --arm64 --publish never \
-            --config.artifactName='OpenBot-${version}-Mac-${arch}.${ext}' \
+            --config.artifactName='OpenBot-${version}-Mac-zy-${arch}.${ext}' \
             --config.mac.identity="OpenBot VC Code Signing" \
             --config.mac.notarize=false \
             --config.publish.owner=Ocean3368 \
@@ -133,7 +133,7 @@ jobs:
           bun scripts/install-cua-driver.ts win32 x64
           bun run build
           bunx electron-builder --win nsis --x64 --publish never \
-            --config.artifactName='OpenBot-${version}-Win-${arch}.${ext}' \
+            --config.artifactName='OpenBot-${version}-Windows-zy-${arch}.${ext}' \
             --config.publish.owner=Ocean3368 \
             --config.publish.repo=openbot-vc-releases
           echo "== 产物"
