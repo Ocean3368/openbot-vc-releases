@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.check.outputs.version }}
-      sha: ${{ steps.check.outputs.sha }}
+      fp: ${{ steps.check.outputs.fp }}
       skip: ${{ steps.check.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
@@ -44,13 +44,12 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           set -euo pipefail
-          SHA=$(git rev-parse HEAD)
-          SHORTSHA="${SHA:0:8}"
-          echo "sha=$SHORTSHA" >> "$GITHUB_OUTPUT"
+          SRC_FP=$(git ls-tree -r HEAD -- apps src scripts package.json bun.lock 2>/dev/null | git hash-object --stdin | cut -c1-8)
+          echo "fp=$SRC_FP" >> "$GITHUB_OUTPUT"
           final="$VERSION"
           if [ "$FORCE" = "true" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"; echo "version=$final" >> "$GITHUB_OUTPUT"
-            echo "强制重建：$final（源码 $SHORTSHA）"; exit 0
+            echo "强制重建：$final（指纹 $SRC_FP）"; exit 0
           fi
           complete() {
             local n
@@ -59,7 +58,7 @@ jobs:
           }
           if complete "$VERSION"; then
             BODY=$(gh release view "v$VERSION" --repo Ocean3368/openbot-vc-releases --json body -q '.body' 2>/dev/null || true)
-            if echo "$BODY" | grep -qF "源提交 $SHORTSHA"; then
+            if echo "$BODY" | grep -qF "源码指纹 $SRC_FP"; then
               echo "skip=true" >> "$GITHUB_OUTPUT"; echo "version=$VERSION" >> "$GITHUB_OUTPUT"
               echo "v$VERSION 已由当前源码构建，跳过"; exit 0
             fi
@@ -69,7 +68,7 @@ jobs:
             done
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"; echo "version=$final" >> "$GITHUB_OUTPUT"
-          echo "构建版本：$final（源码 $SHORTSHA）"
+          echo "构建版本：$final（指纹 $SRC_FP）"
 
   build:
     needs: meta
@@ -247,11 +246,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.VC_RELEASES_TOKEN }}
           VERSION: ${{ needs.meta.outputs.version }}
-          SHORTSHA: ${{ needs.meta.outputs.sha }}
+          FP: ${{ needs.meta.outputs.fp }}
         run: |
           set -euo pipefail
           TAG="v$VERSION"
-          NOTES="OpenBot $VERSION（指挥台版，桌面端自动更新用，源提交 $SHORTSHA）"
+          NOTES="OpenBot $VERSION（指挥台版，桌面端自动更新用，源码指纹 $FP）"
           if gh release view "$TAG" --repo Ocean3368/openbot-vc-releases >/dev/null 2>&1; then
             echo "release 已存在，更新说明并覆盖资产"
             gh release edit "$TAG" --repo Ocean3368/openbot-vc-releases \
