@@ -56,12 +56,19 @@ jobs:
             n=$(gh release view "v$1" --repo Ocean3368/openbot-vc-releases --json assets -q '.assets[].name' 2>/dev/null || true)
             echo "$n" | grep -qx 'latest.yml' && echo "$n" | grep -qx 'latest-mac.yml'
           }
-          if complete "$VERSION"; then
-            BODY=$(gh release view "v$VERSION" --repo Ocean3368/openbot-vc-releases --json body -q '.body' 2>/dev/null || true)
-            if echo "$BODY" | grep -qF "源码指纹 $SRC_FP"; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"; echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-              echo "v$VERSION 已由当前源码构建，跳过"; exit 0
+          # 先找有没有任何已完成的同指纹发布（避免定时任务每天重复发新补丁号）
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
+            body=$(gh release view "$tag" --repo Ocean3368/openbot-vc-releases --json body -q '.body' 2>/dev/null || true)
+            if echo "$body" | grep -qF "源码指纹 $SRC_FP"; then
+              ver="${tag#v}"
+              if complete "$ver"; then
+                echo "skip=true" >> "$GITHUB_OUTPUT"; echo "version=$ver" >> "$GITHUB_OUTPUT"
+                echo "$tag 已由当前源码完整构建，跳过"; exit 0
+              fi
             fi
+          done < <(gh release list --repo Ocean3368/openbot-vc-releases --limit 50 --json tagName -q '.[].tagName' 2>/dev/null || true)
+          if complete "$VERSION"; then
             echo "v$VERSION 已被旧源码占用（版本号撞车），自动递增版本号避让"
             while complete "$final"; do
               final=$(node -e "const a=process.argv[1].split('.').map(Number); console.log(a[0]+'.'+a[1]+'.'+(a[2]+1))" "$final")
