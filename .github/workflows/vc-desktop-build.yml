@@ -21,7 +21,8 @@ jobs:
   meta:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.v.outputs.version }}
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
       skip: ${{ steps.check.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
@@ -43,13 +44,32 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           set -euo pipefail
-          if [ "$FORCE" = "true" ]; then echo "skip=false" >> "$GITHUB_OUTPUT"; echo "强制重建"; exit 0; fi
-          NAMES=$(gh release view "v$VERSION" --repo Ocean3368/openbot-vc-releases --json assets -q '.assets[].name' 2>/dev/null || true)
-          if echo "$NAMES" | grep -qx 'latest.yml' && echo "$NAMES" | grep -qx 'latest-mac.yml'; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "v$VERSION 已有完整桌面端资产，跳过"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"; echo "v$VERSION 需要构建"
+          SHA=$(git rev-parse HEAD)
+          SHORTSHA="${SHA:0:8}"
+          echo "sha=$SHORTSHA" >> "$GITHUB_OUTPUT"
+          final="$VERSION"
+          if [ "$FORCE" = "true" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"; echo "version=$final" >> "$GITHUB_OUTPUT"
+            echo "强制重建：$final（源码 $SHORTSHA）"; exit 0
           fi
+          complete() {
+            local n
+            n=$(gh release view "v$1" --repo Ocean3368/openbot-vc-releases --json assets -q '.assets[].name' 2>/dev/null || true)
+            echo "$n" | grep -qx 'latest.yml' && echo "$n" | grep -qx 'latest-mac.yml'
+          }
+          if complete "$VERSION"; then
+            BODY=$(gh release view "v$VERSION" --repo Ocean3368/openbot-vc-releases --json body -q '.body' 2>/dev/null || true)
+            if echo "$BODY" | grep -qF "源提交 $SHORTSHA"; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"; echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+              echo "v$VERSION 已由当前源码构建，跳过"; exit 0
+            fi
+            echo "v$VERSION 已被旧源码占用（版本号撞车），自动递增版本号避让"
+            while complete "$final"; do
+              final=$(node -e "const a=process.argv[1].split('.').map(Number); console.log(a[0]+'.'+a[1]+'.'+(a[2]+1))" "$final")
+            done
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"; echo "version=$final" >> "$GITHUB_OUTPUT"
+          echo "构建版本：$final（源码 $SHORTSHA）"
 
   build:
     needs: meta
@@ -149,8 +169,11 @@ jobs:
 
       - name: 打包 macOS
         if: matrix.platform == 'mac'
+        env:
+          ART_VER: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version=process.env.ART_VER;fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');console.log('build version: '+p.version)"
           bun run voice:prepare-runtime
           bun run prepare:remote-desktop-runtime
           bun run verify:remote-desktop-runtime
@@ -172,8 +195,11 @@ jobs:
       - name: 打包 Windows
         if: matrix.platform == 'win'
         shell: bash
+        env:
+          ART_VER: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version=process.env.ART_VER;fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');console.log('build version: '+p.version)"
           # Git Bash 的 GNU tar 会把 "D:\..." 当成远程主机，改用 Windows 自带 bsdtar
           export PATH="/c/Windows/System32:$PATH"
           tar --version | head -2
@@ -221,15 +247,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.VC_RELEASES_TOKEN }}
           VERSION: ${{ needs.meta.outputs.version }}
+          SHORTSHA: ${{ needs.meta.outputs.sha }}
         run: |
           set -euo pipefail
           TAG="v$VERSION"
+          NOTES="OpenBot $VERSION（指挥台版，桌面端自动更新用，源提交 $SHORTSHA）"
           if gh release view "$TAG" --repo Ocean3368/openbot-vc-releases >/dev/null 2>&1; then
-            echo "release 已存在，追加资产"
+            echo "release 已存在，更新说明并覆盖资产"
+            gh release edit "$TAG" --repo Ocean3368/openbot-vc-releases \
+              --title "OpenBot $VERSION" --notes "$NOTES" --latest
           else
             gh release create "$TAG" --repo Ocean3368/openbot-vc-releases \
-              --title "OpenBot $VERSION" --latest \
-              --notes "OpenBot $VERSION（指挥台版，桌面端自动更新用）"
+              --title "OpenBot $VERSION" --latest --notes "$NOTES"
           fi
           gh release upload "$TAG" artifacts/* --repo Ocean3368/openbot-vc-releases --clobber
           gh release view "$TAG" --repo Ocean3368/openbot-vc-releases --json tagName,isPrerelease,assets \
