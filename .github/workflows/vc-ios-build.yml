@@ -125,6 +125,7 @@ jobs:
             /tmp/upstream-src/ ./
           node scripts/vc/apply-command-center-patches.mjs
           node scripts/vc/apply-xingshu-agent-token-patch.mjs
+          node scripts/vc/apply-project-group-patches.mjs
           node apps/mobile/scripts/build-command-center-html.mjs
 
       - name: 安装依赖并生成 iOS 工程
