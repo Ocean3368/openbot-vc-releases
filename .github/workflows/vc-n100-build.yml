@@ -1,0 +1,169 @@
+name: N100 服务端构建发布
+
+on:
+  schedule:
+    - cron: "0 5 * * *" # 每天北京时间 13:00 检查（等桌面端 11:30 先发布同指纹 Release）
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "覆盖版本号（留空按源码指纹匹配桌面 Release / package.json）"
+        required: false
+        default: ""
+      force:
+        description: "已有同版本 N100 包也强制重建"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: n100-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: 检出私有 fork 源码
+        uses: actions/checkout@v4
+        with:
+          repository: Ocean3368/openbot-vc
+          ref: main
+          token: ${{ secrets.VC_SOURCE_TOKEN }}
+          fetch-depth: 1
+
+      - name: 配置 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: 配置 Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: 解析版本并检查已有 N100 包
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.VC_RELEASES_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          FP=$(git ls-tree -r HEAD -- apps src scripts package.json bun.lock | git hash-object --stdin | cut -c1-8)
+          echo "源码版本=$PKG_VERSION 源码指纹=$FP"
+
+          TAG=""
+          VERSION=""
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            VERSION="${INPUT_VERSION#v}"
+            TAG="v$VERSION"
+          else
+            while IFS= read -r t; do
+              [ -z "$t" ] && continue
+              case "$t" in v[0-9]*) ;; *) continue ;; esac
+              body=$(gh release view "$t" --repo Ocean3368/openbot-vc-releases --json body -q '.body' 2>/dev/null || true)
+              if printf '%s' "$body" | grep -qF "源码指纹 $FP"; then
+                TAG="$t"
+                VERSION="${t#v}"
+                break
+              fi
+            done < <(gh release list --repo Ocean3368/openbot-vc-releases --limit 40 --json tagName -q '.[].tagName' 2>/dev/null || true)
+            if [ -z "$TAG" ]; then
+              TAG="v$PKG_VERSION"
+              VERSION="$PKG_VERSION"
+              echo "未找到当前指纹对应的桌面 Release，暂用源码版本 $VERSION"
+            fi
+          fi
+
+          if ! gh release view "$TAG" --repo Ocean3368/openbot-vc-releases >/dev/null 2>&1; then
+            echo "Release $TAG 不存在，请先等桌面端构建发布或手动指定已有版本" >&2
+            exit 1
+          fi
+
+          ASSET="OpenBot-${VERSION}-N100-x86_64.tar.gz"
+          HAS=$(gh release view "$TAG" --repo Ocean3368/openbot-vc-releases --json assets -q '.assets[].name' | grep -cx "$ASSET" || true)
+          SKIP=false
+          if [ "$HAS" = "1" ] && [ "${FORCE:-false}" != "true" ]; then
+            SKIP=true
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "asset=$ASSET"
+            echo "fp=$FP"
+            echo "skip=$SKIP"
+          } >> "$GITHUB_OUTPUT"
+          echo "目标：$TAG / $ASSET / 跳过=$SKIP"
+
+      - name: 安装依赖并构建二开 out
+        if: steps.meta.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          node scripts/vc/verify-vc-features.mjs
+          bun install
+          bun run build
+          test -f out/main/index.js
+          du -sh out
+
+      - name: 合成官方 Linux AppImage 与二开 app.asar
+        if: steps.meta.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/n100-work"
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          cd "$WORK"
+
+          curl -fsSL --retry 5 --retry-all-errors \
+            -o "OpenBot-${VERSION}-x86_64.AppImage" \
+            "https://github.com/openbot-hub/openbot/releases/download/v${VERSION}/OpenBot-${VERSION}-x86_64.AppImage"
+          chmod +x "OpenBot-${VERSION}-x86_64.AppImage"
+          ./OpenBot-${VERSION}-x86_64.AppImage --appimage-extract >/dev/null
+          test -f squashfs-root/resources/app.asar
+
+          npx --yes @electron/asar@3.4.1 extract squashfs-root/resources/app.asar app-work
+          rm -rf app-work/out
+          cp -R "$GITHUB_WORKSPACE/out" app-work/out
+          find app-work -name '._*' -delete 2>/dev/null || true
+
+          mkdir -p app-pack
+          npx --yes @electron/asar@3.4.1 pack app-work app-pack/app.asar --unpack-dir node_modules
+          test -f app-pack/app.asar
+          test -d app-pack/app.asar.unpacked
+          npx --yes @electron/asar@3.4.1 list app-pack/app.asar | grep -q '^/out/main/index.js$'
+
+          rm -f squashfs-root/resources/app.asar
+          rm -rf squashfs-root/resources/app.asar.unpacked
+          cp app-pack/app.asar squashfs-root/resources/app.asar
+          cp -R app-pack/app.asar.unpacked squashfs-root/resources/app.asar.unpacked
+          test -x squashfs-root/resources/hosting/openbot-container
+
+          ASSET="OpenBot-${VERSION}-N100-x86_64.tar.gz"
+          tar -C "$WORK" -czf "$GITHUB_WORKSPACE/$ASSET" squashfs-root
+          cd "$GITHUB_WORKSPACE"
+          sha256sum "$ASSET" > "$ASSET.sha256"
+          SHA=$(cut -d' ' -f1 "$ASSET.sha256")
+          cat > "$ASSET.manifest.json" <<JSON
+          {"version":"${VERSION}","tag":"v${VERSION}","source_commit":"${GITHUB_SHA}","source_fingerprint":"${{ steps.meta.outputs.fp }}","asset":"${ASSET}","sha256":"${SHA}","built_at":"$(date -u +%FT%TZ)"}
+          JSON
+          ls -lh "$ASSET" "$ASSET.sha256" "$ASSET.manifest.json"
+
+      - name: 发布到 Release
+        if: steps.meta.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.VC_RELEASES_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          ASSET: ${{ steps.meta.outputs.asset }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "$ASSET" "$ASSET.sha256" "$ASSET.manifest.json" \
+            --repo Ocean3368/openbot-vc-releases --clobber
+          gh release view "$TAG" --repo Ocean3368/openbot-vc-releases \
+            --json tagName,assets -q '.tagName, (.assets[] | select(.name|test("N100")) | .name + " " + (.size|tostring))'
