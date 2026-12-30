@@ -93,6 +93,7 @@ jobs:
           {
             echo "tag=$TAG"
             echo "version=$VERSION"
+            echo "upstream_version=$PKG_VERSION"
             echo "asset=$ASSET"
             echo "fp=$FP"
             echo "skip=$SKIP"
@@ -113,18 +114,20 @@ jobs:
         if: steps.meta.outputs.skip != 'true'
         env:
           VERSION: ${{ steps.meta.outputs.version }}
+          UPSTREAM_VERSION: ${{ steps.meta.outputs.upstream_version }}
         run: |
           set -euo pipefail
           WORK="$RUNNER_TEMP/n100-work"
           rm -rf "$WORK"
           mkdir -p "$WORK"
           cd "$WORK"
+          echo "桌面发布版本=$VERSION 官方上游版本=$UPSTREAM_VERSION"
 
           curl -fsSL --retry 5 --retry-all-errors \
-            -o "OpenBot-${VERSION}-x86_64.AppImage" \
-            "https://github.com/openbot-hub/openbot/releases/download/v${VERSION}/OpenBot-${VERSION}-x86_64.AppImage"
-          chmod +x "OpenBot-${VERSION}-x86_64.AppImage"
-          ./OpenBot-${VERSION}-x86_64.AppImage --appimage-extract >/dev/null
+            -o "OpenBot-${UPSTREAM_VERSION}-x86_64.AppImage" \
+            "https://github.com/openbot-hub/openbot/releases/download/v${UPSTREAM_VERSION}/OpenBot-${UPSTREAM_VERSION}-x86_64.AppImage"
+          chmod +x "OpenBot-${UPSTREAM_VERSION}-x86_64.AppImage"
+          ./OpenBot-${UPSTREAM_VERSION}-x86_64.AppImage --appimage-extract >/dev/null
           test -f squashfs-root/resources/app.asar
 
           npx --yes @electron/asar@3.4.1 extract squashfs-root/resources/app.asar app-work
