@@ -110,8 +110,14 @@ jobs:
             --exclude='/apps/mobile/android' \
             --exclude='/out' \
             --exclude='/dist' \
-            --exclude='/build' \
             --exclude='/.openbot*' \
+            --exclude='/build/cloudflared' \
+            --exclude='/build/cua-driver' \
+            --exclude='/build/codex' \
+            --exclude='/build/claude' \
+            --exclude='/build/grok' \
+            --exclude='/build/remote-desktop-runtime' \
+            --exclude='/build/remote-desktop-release' \
             --exclude='/PATCHES-指挥台页签.md' \
             --exclude='/UPSTREAM_SYNC.md' \
             --exclude='/src/renderer/command-center.html' \
