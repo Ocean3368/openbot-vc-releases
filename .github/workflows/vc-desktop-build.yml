@@ -9,6 +9,10 @@ on:
         description: 覆盖已存在的同名资产
         type: boolean
         default: true
+      windows_only:
+        description: 只构建 Windows（跳过 macOS）
+        type: boolean
+        default: false
   schedule:
     - cron: "30 3 * * *"
 permissions:
@@ -79,7 +83,7 @@ jobs:
 
   build:
     needs: meta
-    if: ${{ needs.meta.outputs.skip != 'true' }}
+    if: ${{ needs.meta.outputs.skip != 'true' && !(inputs.windows_only && matrix.platform == 'mac') }}
     strategy:
       fail-fast: false
       matrix:
@@ -249,7 +253,7 @@ jobs:
           set -euo pipefail
           ls -la artifacts
           test -f artifacts/latest.yml
-          test -f artifacts/latest-mac.yml
+          if [ "${{ inputs.windows_only }}" != "true" ]; then test -f artifacts/latest-mac.yml; fi
 
       - name: 发布到 Release
         env:
