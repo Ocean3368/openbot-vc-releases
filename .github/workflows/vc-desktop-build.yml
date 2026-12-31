@@ -28,6 +28,7 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       fp: ${{ steps.check.outputs.fp }}
       skip: ${{ steps.check.outputs.skip }}
+      matrix: ${{ steps.mx.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,17 +82,20 @@ jobs:
           echo "skip=false" >> "$GITHUB_OUTPUT"; echo "version=$final" >> "$GITHUB_OUTPUT"
           echo "构建版本：$final（指纹 $SRC_FP）"
 
+      - id: mx
+        run: |
+          if [ "${{ inputs.windows_only }}" = "true" ]; then
+            echo 'matrix={"include":[{"os":"windows-latest","platform":"win"}]}' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix={"include":[{"os":"macos-26-intel","platform":"mac"},{"os":"windows-latest","platform":"win"}]}' >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     needs: meta
-    if: ${{ needs.meta.outputs.skip != 'true' && !(inputs.windows_only && matrix.platform == 'mac') }}
+    if: ${{ needs.meta.outputs.skip != 'true' }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: macos-26-intel
-            platform: mac
-          - os: windows-latest
-            platform: win
+      matrix: ${{ fromJson(needs.meta.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     env:
       GITHUB_TOKEN: ${{ github.token }}
