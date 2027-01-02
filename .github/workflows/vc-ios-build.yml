@@ -70,6 +70,13 @@ jobs:
           UP_VER="${TAG#v}"
           OUR_VER=$(node -p "require('./package.json').version")
           MOBILE_VER=$(node -p "require('./apps/mobile/package.json').version")
+          # fork 版本号会高于官方基线（如 0.99.6 基于 0.99.0），同步判断必须对比 .vc-upstream-tag
+          if [ -f .vc-upstream-tag ]; then
+            BASE_TAG=$(tr -d '[:space:]' < .vc-upstream-tag)
+          else
+            BASE_TAG="v$OUR_VER"
+          fi
+          BASE_VER="${BASE_TAG#v}"
           IOS_TAG="ios-${TAG}"
           if gh release view "$IOS_TAG" -R Ocean3368/openbot-vc-releases >/dev/null 2>&1; then
             HAS_RELEASE=true
@@ -80,20 +87,22 @@ jobs:
           echo "version=$UP_VER" >> "$GITHUB_OUTPUT"
           echo "mobile_version=$MOBILE_VER" >> "$GITHUB_OUTPUT"
           echo "our_version=$OUR_VER" >> "$GITHUB_OUTPUT"
-          if [ "$UP_VER" != "$OUR_VER" ]; then
+          echo "base_tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
+          if [ "$UP_VER" != "$BASE_VER" ]; then
             echo "need_sync=true" >> "$GITHUB_OUTPUT"
           else
             echo "need_sync=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$UP_VER" != "$OUR_VER" ] || [ "$HAS_RELEASE" != "true" ] || [ "$INPUT_FORCE" = "true" ]; then
+          if [ "$UP_VER" != "$BASE_VER" ] || [ "$HAS_RELEASE" != "true" ] || [ "$INPUT_FORCE" = "true" ]; then
             echo "need_build=true" >> "$GITHUB_OUTPUT"
           else
             echo "need_build=false" >> "$GITHUB_OUTPUT"
           fi
-          echo "上游=$TAG 源码=$OUR_VER 移动端=$MOBILE_VER 已有发布=$HAS_RELEASE"
+          echo "上游=$TAG 当前官方基线=$BASE_TAG 源码=$OUR_VER 移动端=$MOBILE_VER 已有发布=$HAS_RELEASE"
 
       - name: 同步上游源码并重放指挥台补丁
         if: steps.resolve.outputs.need_sync == 'true'
+        id: sync
         run: |
           set -euo pipefail
           TAG="${{ steps.resolve.outputs.tag }}"
@@ -129,9 +138,30 @@ jobs:
             --exclude='/.github/workflows/upstream-watch.yml' \
             --exclude='/.github/workflows/vc-*' \
             /tmp/upstream-src/ ./
+          # 记录本次同步到的官方基线版本号（设置页标签、后续自动更新判断都靠它）
+          printf '%s\n' "$TAG" > .vc-upstream-tag
+          # fork 版本号必须同时高于旧 fork 版本和官方版本，避免客户端把更新当降级
+          NEW_VER=$(UP_VER="$UP_VER" node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const parse = (v) => String(v).replace(/^v/, "").split("-")[0].split(".").map((n) => parseInt(n, 10) || 0);
+            const a = parse(pkg.version);
+            const b = parse(process.env.UP_VER);
+            let m = a.slice();
+            for (let i = 0; i < 3; i++) {
+              if (b[i] !== a[i]) { if (b[i] > a[i]) m = b.slice(); break; }
+            }
+            m[2] += 1;
+            pkg.version = m.join(".");
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+            console.log(pkg.version);
+          ')
+          echo "fork_version=$NEW_VER" >> "$GITHUB_OUTPUT"
+          echo "同步官方 $TAG，生成 fork 版本 $NEW_VER"
           node scripts/vc/apply-command-center-patches.mjs
           node scripts/vc/apply-xingshu-agent-token-patch.mjs
           node scripts/vc/apply-project-group-patches.mjs
+          node scripts/vc/apply-ios-sdk26-compat.mjs
           bun install --frozen-lockfile --ignore-scripts
           node apps/mobile/scripts/build-command-center-html.mjs
 
@@ -186,6 +216,9 @@ jobs:
 
       - name: 提交并推送同步后的源码
         if: steps.resolve.outputs.need_sync == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.VC_RELEASES_TOKEN }}
+          FORK_VER: ${{ steps.sync.outputs.fork_version }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -194,8 +227,10 @@ jobs:
           if git diff --cached --quiet; then
             echo "没有源码变化"
           else
-            git commit -m "sync: OpenBot ${{ steps.resolve.outputs.tag }} + 指挥台补丁"
+            git commit -m "sync: OpenBot ${{ steps.resolve.outputs.tag }} + 指挥台补丁（乐洋 ${FORK_VER}）"
             git push origin HEAD:main
+            echo "已推送，立即触发桌面端构建"
+            gh workflow run vc-desktop-build.yml -R Ocean3368/openbot-vc-releases --ref main || echo "触发桌面构建失败，将由定时任务兜底"
           fi
 
       - name: 发布未签名 IPA 到 releases 仓库
@@ -203,6 +238,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.VC_RELEASES_TOKEN }}
           UPSTREAM_TAG: ${{ steps.resolve.outputs.tag }}
+          FORK_VER: ${{ steps.sync.outputs.fork_version || steps.resolve.outputs.our_version }}
           MOBILE_VER: ${{ steps.resolve.outputs.mobile_version }}
           IPA_NAME: ${{ steps.ipa.outputs.ipa_name }}
           IPA_PATH: ${{ steps.ipa.outputs.ipa_path }}
@@ -215,8 +251,9 @@ jobs:
           IOS_TAG="ios-${UPSTREAM_TAG}"
           NOTES=$(cat <<NOTES
           上游源码：openbot-hub/openbot ${UPSTREAM_TAG}
+          乐洋二开版本：${FORK_VER}
           移动端版本：${MOBILE_VER}
-          已重放指挥台补丁（桌面/手机端），此 IPA 未签名。
+          已重放指挥台与 iOS 26 SDK 兼容补丁，此 IPA 未签名。
 
           手机下载后，请使用你自己的证书签名并安装。
           工作流运行记录：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
@@ -229,6 +266,6 @@ jobs:
             gh release create "$IOS_TAG" "$IPA_PATH" \
               -R Ocean3368/openbot-vc-releases \
               --prerelease \
-              --title "iOS 未签名 IPA · OpenBot ${UPSTREAM_TAG} · 移动端 ${MOBILE_VER}" \
+              --title "iOS 未签名 IPA · OpenBot ${UPSTREAM_TAG} · 乐洋 ${FORK_VER} · 移动端 ${MOBILE_VER}" \
               --notes "$NOTES"
           fi
