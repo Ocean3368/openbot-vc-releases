@@ -279,3 +279,7 @@ jobs:
           gh release upload "$TAG" artifacts/* --repo Ocean3368/openbot-vc-releases --clobber
           gh release view "$TAG" --repo Ocean3368/openbot-vc-releases --json tagName,isPrerelease,assets \
             -q '.tagName + " prerelease=" + (.isPrerelease|tostring), (.assets[] | .name + " " + (.size|tostring))'
+          if [ "${{ inputs.windows_only }}" != "true" ]; then
+            echo "桌面端发布完成，立即触发 N100 服务端构建"
+            gh workflow run vc-n100-build.yml -R Ocean3368/openbot-vc-releases --ref main || echo "触发 N100 构建失败，将由定时任务兜底"
+          fi
