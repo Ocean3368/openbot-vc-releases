@@ -53,8 +53,15 @@ jobs:
         run: |
           set -euo pipefail
           PKG_VERSION=$(node -p "require('./package.json').version")
+          # 乐洋 fork 版本号高于官方（如 0.99.6 基于 0.99.0），合成底包必须下载官方基线 AppImage
+          if [ -f .vc-upstream-tag ]; then
+            UPSTREAM_VERSION=$(tr -d '[:space:]' < .vc-upstream-tag)
+            UPSTREAM_VERSION="${UPSTREAM_VERSION#v}"
+          else
+            UPSTREAM_VERSION="$PKG_VERSION"
+          fi
           FP=$(git ls-tree -r HEAD -- apps src scripts package.json bun.lock | git hash-object --stdin | cut -c1-8)
-          echo "源码版本=$PKG_VERSION 源码指纹=$FP"
+          echo "源码版本=$PKG_VERSION 官方基线=$UPSTREAM_VERSION 源码指纹=$FP"
 
           TAG=""
           VERSION=""
@@ -93,7 +100,7 @@ jobs:
           {
             echo "tag=$TAG"
             echo "version=$VERSION"
-            echo "upstream_version=$PKG_VERSION"
+            echo "upstream_version=$UPSTREAM_VERSION"
             echo "asset=$ASSET"
             echo "fp=$FP"
             echo "skip=$SKIP"
@@ -153,7 +160,7 @@ jobs:
           sha256sum "$ASSET" > "$ASSET.sha256"
           SHA=$(cut -d' ' -f1 "$ASSET.sha256")
           cat > "$ASSET.manifest.json" <<JSON
-          {"version":"${VERSION}","tag":"v${VERSION}","source_commit":"${GITHUB_SHA}","source_fingerprint":"${{ steps.meta.outputs.fp }}","asset":"${ASSET}","sha256":"${SHA}","built_at":"$(date -u +%FT%TZ)"}
+          {"version":"${VERSION}","tag":"v${VERSION}","upstream_version":"${UPSTREAM_VERSION}","source_commit":"${GITHUB_SHA}","source_fingerprint":"${{ steps.meta.outputs.fp }}","asset":"${ASSET}","sha256":"${SHA}","built_at":"$(date -u +%FT%TZ)"}
           JSON
           ls -lh "$ASSET" "$ASSET.sha256" "$ASSET.manifest.json"
 
