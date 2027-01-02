@@ -138,6 +138,8 @@ jobs:
           test -f squashfs-root/resources/app.asar
 
           npx --yes @electron/asar@3.4.1 extract squashfs-root/resources/app.asar app-work
+          # 官方 AppImage 的 package.json 还是官方版本号，改成乐洋版本号，保证应用内显示与升级核对一致
+          node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("app-work/package.json","utf8"));p.version=process.env.VERSION;fs.writeFileSync("app-work/package.json",JSON.stringify(p,null,2)+"\n");console.log("app.asar package version: "+p.version)'
           rm -rf app-work/out
           cp -R "$GITHUB_WORKSPACE/out" app-work/out
           find app-work -name '._*' -delete 2>/dev/null || true
